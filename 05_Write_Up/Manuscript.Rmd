@@ -1,0 +1,445 @@
+---
+title: "Professor Mindset and Anticipated Student Experience: A CREP Replication of Muenks et al. (2020), Study 1"
+shorttitle: "Replication of Muenks et al. (2020)"
+
+# TO DO: confirm author order, affiliations, and corresponding author
+author:
+  - name: "Emma Bebe"
+    affiliation: "1"
+  - name: "Jayden Coalson"
+    affiliation: "1"
+  - name: "Allie German"
+    affiliation: "1"
+  - name: "Emily Green"
+    affiliation: "1"
+  - name: "Grant Howison"
+    affiliation: "1"
+  - name: "Melissa Fallone"
+    affiliation: "1"
+  - name: "Erin M. Buchanan"
+    affiliation: "2"
+    corresponding: yes
+    email: "ebuchanan@harrisburgu.edu"
+affiliation:
+  - id: "1"
+    institution: "Missouri State University"
+  - id: "2"
+    institution: "Harrisburg University of Science and Technology"
+
+abstract: |
+  Muenks et al. (2020, Study 1) found that students anticipate more psychological
+  vulnerability, and worse course outcomes, when a STEM professor communicates fixed rather
+  than growth mindset beliefs. As part of the Collaborative Replications and Education
+  Project, we replicated this study with 220 students at Missouri State University, and
+  added a manipulation of the course named in the cover story (Calculus I or Introduction
+  to Astronomy). Students who watched the fixed mindset professor anticipated more
+  vulnerability and less engagement, interest, and success than students in the growth
+  mindset and control conditions. The growth mindset and control conditions did not differ
+  on belonging, evaluative concerns, or the vulnerability composite. Anticipated
+  vulnerability statistically mediated the difference between the fixed and growth
+  conditions on all three course outcomes. We found no evidence that the named course
+  changed these effects.
+
+keywords: "replication, growth mindset, fixed mindset, STEM, belonging"
+floatsintext: yes
+documentclass: "apa6"
+classoption: "man"
+output: papaja::apa6_docx
+---
+
+<!--
+DRAFT. Numbers in the Results come from 04_Data_Analyses/Muenks_analysis.Rmd through
+load_results.R, so they update on re-knit. The sentences describing which effects are
+significant do NOT update: re-read them if the data or analysis change. The abstract is
+plain text.
+-->
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+library(papaja)
+source("load_results.R")
+r <- load_results()
+library(tidyverse)
+library(emmeans)
+
+num  <- function(x, d = 2) formatC(x, format = "f", digits = d)
+nz   <- function(x, d = 2) sub("^(-?)0\\.", "\\1.", num(x, d))      # no leading zero
+pval <- function(p) ifelse(p < .001, "*p* < .001", paste("*p* =", nz(p, 3)))
+dat  <- r$dat
+
+# participant flow
+real     <- r$d %>% filter(Status %in% r$keep_status)
+assigned <- real %>% filter(!is.na(mindset_condition))
+passed   <- assigned %>% filter(pass_attention %in% TRUE)
+n_noanswer <- sum(is.na(assigned$pass_attention))
+n_wrong    <- nrow(assigned) - nrow(passed) - n_noanswer
+n_random   <- sum(passed$said_random %in% TRUE)
+pct <- function(x) paste0(num(100 * mean(x, na.rm = FALSE), 1), "%")
+race <- function(k) pct(dat$Q28 %in% k)
+
+alpha_of <- function(s) nz(r$rel$alpha[r$rel$scale == s])
+omega_of <- function(s) nz(r$rel$omega[r$rel$scale == s])
+
+# F test for one term of a model
+f_text <- function(res, term = "mindset_condition") {
+  x <- r$summ_row(res, term)
+  paste0("*F*(", x$df1, ", ", x$df2, ") = ", num(x$F), ", ", pval(x$p),
+         ", $\\eta^2_p$ = ", nz(x$partial_eta2))
+}
+# adjusted mean for one condition
+m_text <- function(outcome, cond) {
+  e <- as.data.frame(emmeans(r$ancova_fits[[outcome]]$fit, ~ mindset_condition))
+  x <- e[e$mindset_condition == cond, ]
+  paste0("*M* = ", num(x$emmean), ", *SE* = ", num(x$SE))
+}
+# Tukey p and Cohen's d for one pair, e.g. "fixed - growth"
+pair_text <- function(fit, pair) {
+  emm <- emmeans(fit, ~ mindset_condition)
+  w <- list("fixed - growth"   = c(0, -1, 1), "fixed - control" = c(-1, 0, 1),
+            "growth - control" = c(-1, 1, 0))[pair]
+  p <- as.data.frame(contrast(emmeans(fit, ~ mindset_condition), "pairwise"))
+  both <- strsplit(pair, " - ")[[1]]
+  hit  <- p$contrast %in% c(paste(both[1], "-", both[2]), paste(both[2], "-", both[1]))
+  tuk  <- ptukey(abs(p$t.ratio[hit]) * sqrt(2), 3, p$df[hit], lower.tail = FALSE)
+  d    <- as.data.frame(eff_size(emm, sigma = sigma(fit), edf = df.residual(fit),
+                                 method = w))$effect.size
+  paste0(pval(tuk), ", *d* = ", num(d))
+}
+pr <- function(outcome, pair) pair_text(r$ancova_fits[[outcome]]$fit, pair)
+
+med <- r$med_table(r$med_fits)
+ind <- function(o) {
+  x <- med[med$outcome == o & med$effect == "indirect", ]
+  paste0("*ab* = ", num(x$est), ", *SE* = ", num(x$se), ", 95% CI [",
+         num(x$ci_lo), ", ", num(x$ci_hi), "]")
+}
+```
+
+<!-- INTRODUCTION: a starting draft. Expand the literature review and check every citation
+against the source. -->
+
+Students look to cues in a classroom to judge what is valued there and whether they will
+be seen as capable (Murphy et al., 2007). One such cue is what an instructor communicates
+about intelligence. A fixed mindset is the belief that intelligence is a stable quality,
+whereas a growth mindset is the belief that it can be developed (Dweck, 1999; Yeager &
+Dweck, 2012). Muenks et al. (2020) proposed that students who see a science, technology,
+engineering, and mathematics (STEM) professor as holding a fixed mindset experience more
+psychological vulnerability in that class, such as lower belonging and greater concern
+about being evaluated, which in turn predicts poorer engagement, interest, and
+performance.
+
+In their first study, college students recruited online watched one of three videos of a
+professor describing a Calculus course, with fixed mindset, growth mindset, or no mindset
+statements. Students in the fixed mindset condition anticipated less belonging, more
+evaluative concerns, less interest, and lower performance than students in the other two
+conditions, and anticipated vulnerability mediated the difference between the fixed and
+growth conditions on course outcomes.
+
+We replicated this study as part of the Collaborative Replications and Education Project
+(CREP) **[CITE CREP]**. We expected that students in the fixed mindset condition would
+report more evaluative concerns, less anticipated engagement and interest, and lower
+anticipated performance than students in the growth mindset and control conditions. We
+also tested an extension. Many college students report math anxiety (Jones, 2001, as cited
+in Beilock & Willingham, 2014), so the mathematics content of the original course may
+matter. We therefore told half of the participants that the video came from an
+Introduction to Astronomy course, a STEM course in which mathematics is less salient.
+
+# Method
+
+We pre-registered the study **[OSF LINK]**. Deviations from the pre-registration are
+listed in the supplemental file *Deviations from the Pre-registration*.
+
+## Participants
+
+Students at Missouri State University signed up through the psychology research pool
+(SONA) and received course credit or extra credit. We planned to collect 200 participants.
+The survey recorded `r nrow(real)` responses, of which `r nrow(assigned)` reached a video
+condition. We excluded `r n_noanswer` participants who did not complete the attention
+checks, `r n_wrong` who answered at least one incorrectly, and `r n_random` who reported
+answering randomly. The final sample was `r nrow(dat)`: `r pct(dat$Q27 %in% 2)` female,
+`r pct(dat$Q27 %in% 1)` male, and the remainder preferring not to say or not answering.
+Participants identified as White (`r race(5)`), Asian (`r race(2)`), Multiple
+(`r race(6)`), Black or African American (`r race(3)`), American Indian or Alaska Native
+(`r race(1)`), Native Hawaiian or Other Pacific Islander (`r race(4)`), or Other
+(`r race(7)`). We did not record age; all participants confirmed they were 18 or older
+through consent. The original study included 252 students recruited through Prolific.
+
+## Materials and Procedure
+
+The study was approved by the Missouri State University Institutional Review Board
+(**[CONFIRM NUMBER: IRB-FY2026-137]**) and run online in Qualtrics. After consenting,
+participants were randomly assigned to one of two course descriptions (Calculus I or
+Introduction to Astronomy) and one of three videos (fixed mindset, growth mindset, or
+control), in which a professor described course policies on the first day of class
+**[CONFIRM: original authors' videos]**. They then completed two instructed-response
+attention checks, the measures below, demographic questions, and a question asking whether
+they had answered randomly, followed by a debriefing. Median completion time was
+`r num(median(dat$Duration__in_seconds_) / 60, 1)` minutes.
+
+## Measures
+
+All measures followed the original study. Scores are item averages.
+
+**Perceived professor mindset** (manipulation check). Four items rated from 1 (*strongly
+disagree*) to 6 (*strongly agree*); higher scores indicate a more fixed mindset
+($\alpha$ = `r alpha_of("Professor mindset (manip. check)")`).
+
+**Personal mindset.** Four items rated from 1 to 6; higher scores indicate a more fixed
+mindset ($\alpha$ = `r alpha_of("Personal mindset")`).
+
+**Psychological vulnerability.** Five belonging items ($\alpha$ =
+`r alpha_of("Belonging")`) and five evaluative concern items ($\alpha$ =
+`r alpha_of("Evaluative concerns")`), rated from 1 (*not at all*) to 7 (*extremely*). The
+composite averaged evaluative concerns with reverse-scored belonging ($\alpha$ =
+`r alpha_of("Vulnerability (belonging + eval. concerns)")`).
+
+**Course engagement.** Four items rated from 1 (*strongly disagree*) to 8 (*strongly
+agree*; $\alpha$ = `r alpha_of("Engagement")`, $\omega$ = `r omega_of("Engagement")`).
+
+**Course interest.** Three items rated from 1 (*not at all*) to 6 (*extremely*;
+$\alpha$ = `r alpha_of("Course interest")`).
+
+**Anticipated performance.** Three items rated from 1 (*strongly disagree*) to 8
+(*strongly agree*; $\alpha$ = `r alpha_of("Course performance")`, $\omega$ =
+`r omega_of("Course performance")`).
+
+**Demographics.** Gender was coded 0 = female and 1 = male. Race/ethnicity was coded 0 for
+White and Asian participants and 1 for all other categories, to indicate underrepresented
+racial minority (URM) status.
+
+The survey also included additional professor ratings, academic identification, and
+perceived gender-stereotype endorsement items from the original materials, which we did
+not analyze.
+
+## Analysis Plan
+
+We tested the manipulation check with an analysis of variance. Each outcome was analyzed
+with an analysis of covariance with gender, URM status, and personal mindset as
+covariates, followed by Tukey-adjusted comparisons. Cohen's *d* used the model residual
+standard deviation. Mediation models compared the fixed (1) and growth (0) conditions,
+with vulnerability as the mediator, the same covariates, and 5,000 bias-corrected bootstrap
+samples, using *lavaan* (Rosseel, 2012) in R. For the extension, we added course and its
+interaction with condition, applying a Bonferroni correction across the six interaction
+tests, and tested whether course moderated the path from condition to vulnerability.
+
+# Results
+
+Table \@ref(tab:cor-table) gives descriptive statistics and correlations.
+
+```{r cor-table, results="asis"}
+vars <- c("Perceived fixed mindset" = "mindset_dv", "URM" = "ethnicity_rescaled",
+          "Gender" = "gender_rescaled", "Personal fixed mindset" = "personal_mindset_avg",
+          "Vulnerability" = "psyc_vulnerable", "Belonging" = "belonging_avg",
+          "Evaluative concerns" = "eval_concerns_avg", "Engagement" = "engagement_avg",
+          "Interest" = "course_interest_avg", "Performance" = "course_performance_avg")
+ct <- psych::corr.test(dat[vars], use = "pairwise", adjust = "none")
+cells <- matrix("", length(vars), length(vars))
+for (i in seq_along(vars)) for (j in seq_len(i - 1))
+  cells[i, j] <- paste0(nz(ct$r[i, j]),
+                        if (ct$p[i, j] < .01) "**" else if (ct$p[i, j] < .05) "*" else "")
+colnames(cells) <- seq_along(vars)
+binary <- vars %in% c("ethnicity_rescaled", "gender_rescaled")
+tab <- data.frame(Variable = paste0(seq_along(vars), ". ", names(vars)),
+                  cells[, -length(vars)], check.names = FALSE)
+tab$M  <- ifelse(binary, "-", num(colMeans(dat[vars], na.rm = TRUE)))
+tab$SD <- ifelse(binary, "-", num(sapply(dat[vars], sd, na.rm = TRUE)))
+apa_table(tab, caption = "Correlations and Descriptive Statistics",
+          note = "URM: 0 = White or Asian, 1 = other categories. Gender: 0 = female, 1 = male. Correlations are pairwise. * p < .05, ** p < .01.")
+```
+
+## Manipulation Check
+
+Perceived professor mindset differed across conditions, `r f_text(r$mc1)`. The fixed
+mindset professor was seen as holding a more fixed mindset than the growth mindset
+professor (`r pair_text(r$mc1$fit, "fixed - growth")`) and the control professor
+(`r pair_text(r$mc1$fit, "fixed - control")`), and the growth mindset professor as less
+fixed than the control professor (`r pair_text(r$mc1$fit, "growth - control")`).
+
+## Psychological Vulnerability
+
+Table \@ref(tab:ancova-table) summarizes the models, and Figure \@ref(fig:means-figure)
+shows the adjusted means.
+
+Condition affected belonging, `r f_text(r$ancova_fits[["Belonging"]])`. Students
+anticipated less belonging with the fixed mindset professor (`r m_text("Belonging", "fixed")`)
+than with the growth mindset professor (`r m_text("Belonging", "growth")`;
+`r pr("Belonging", "fixed - growth")`) or the control professor
+(`r m_text("Belonging", "control")`; `r pr("Belonging", "fixed - control")`). The growth
+and control conditions did not differ (`r pr("Belonging", "growth - control")`).
+
+Condition also affected evaluative concerns,
+`r f_text(r$ancova_fits[["Evaluative concerns"]])`. Concerns were higher in the fixed
+condition (`r m_text("Evaluative concerns", "fixed")`) than in the growth
+(`r m_text("Evaluative concerns", "growth")`;
+`r pr("Evaluative concerns", "fixed - growth")`) or control conditions
+(`r m_text("Evaluative concerns", "control")`;
+`r pr("Evaluative concerns", "fixed - control")`), which did not differ
+(`r pr("Evaluative concerns", "growth - control")`).
+
+The vulnerability composite showed the same pattern,
+`r f_text(r$ancova_fits[["Vulnerability"]])`: fixed (`r m_text("Vulnerability", "fixed")`)
+versus growth (`r pr("Vulnerability", "fixed - growth")`), fixed versus control
+(`r pr("Vulnerability", "fixed - control")`), and growth versus control
+(`r pr("Vulnerability", "growth - control")`).
+
+## Course Outcomes
+
+Condition affected anticipated engagement, `r f_text(r$ancova_fits[["Engagement"]])`.
+Engagement was lowest in the fixed condition (`r m_text("Engagement", "fixed")`), compared
+with growth (`r m_text("Engagement", "growth")`; `r pr("Engagement", "fixed - growth")`)
+and control (`r m_text("Engagement", "control")`;
+`r pr("Engagement", "fixed - control")`), and higher in the growth than the control
+condition (`r pr("Engagement", "growth - control")`).
+
+Condition affected course interest, `r f_text(r$ancova_fits[["Course interest"]])`.
+Interest was lower in the fixed condition (`r m_text("Course interest", "fixed")`) than
+the growth (`r m_text("Course interest", "growth")`;
+`r pr("Course interest", "fixed - growth")`) and control conditions
+(`r m_text("Course interest", "control")`;
+`r pr("Course interest", "fixed - control")`), and higher in the growth than the control
+condition (`r pr("Course interest", "growth - control")`).
+
+Condition affected anticipated performance,
+`r f_text(r$ancova_fits[["Course performance"]])`. Anticipated performance was lower in
+the fixed condition (`r m_text("Course performance", "fixed")`) than the growth
+(`r m_text("Course performance", "growth")`;
+`r pr("Course performance", "fixed - growth")`) and control conditions
+(`r m_text("Course performance", "control")`;
+`r pr("Course performance", "fixed - control")`). The growth and control conditions did
+not differ significantly (`r pr("Course performance", "growth - control")`).
+
+<!-- TO DO: report analyses without covariates (analysis HTML, Table S1) and assumption
+checks. Some models had non-normal residuals by Shapiro-Wilk. -->
+
+```{r ancova-table, results="asis"}
+tab <- map_dfr(names(r$outcomes), function(nm) {
+  res <- r$ancova_fits[[nm]]
+  one <- function(term) {
+    x <- r$summ_row(res, term)
+    paste0(num(x$F), " (", sub("^0", "", num(x$p, 3)), ")")
+  }
+  tibble(Outcome = nm, Condition = one("mindset_condition"),
+         URM = one("ethnicity_rescaled"), Gender = one("gender_rescaled"),
+         `Personal mindset` = one("personal_mindset_avg"),
+         `Residual df` = r$summ_row(res, "mindset_condition")$df2)
+})
+apa_table(tab, caption = "ANCOVA Results: F (p) for Each Term",
+          note = "Condition has 2 numerator degrees of freedom; each covariate has 1.")
+```
+
+```{r means-figure, fig.cap="Adjusted means by professor mindset condition. Error bars are 95% confidence intervals. Scale ranges differ across outcomes.", fig.width=7, fig.height=4.5}
+imap_dfr(r$ancova_fits, ~ as.data.frame(emmeans(.x$fit, ~ mindset_condition)) %>%
+           mutate(outcome = .y)) %>%
+  mutate(outcome = factor(outcome, names(r$outcomes))) %>%
+  ggplot(aes(mindset_condition, emmean)) +
+  geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL)) +
+  facet_wrap(~ outcome, scales = "free_y") +
+  labs(x = "Professor mindset condition", y = "Adjusted mean") +
+  theme_apa()
+```
+
+## Mediation
+
+Comparing the fixed and growth conditions (*n* = `r nrow(r$med_dat)`), the fixed mindset
+professor was associated with greater anticipated vulnerability, which in turn predicted
+lower engagement (`r ind("Engagement")`), interest (`r ind("Interest")`), and performance
+(`r ind("Performance")`). Direct effects of condition remained for engagement and interest
+but not performance (Table \@ref(tab:med-table)).
+
+```{r med-table, results="asis"}
+tab <- med %>%
+  mutate(path = recode(effect, a = "a (condition to vulnerability)",
+                       b = "b (vulnerability to outcome)", cp = "Direct (c')",
+                       indirect = "Indirect (ab)", total = "Total")) %>%
+  transmute(Outcome = outcome, Path = path, Estimate = num(est), SE = num(se),
+            `95% CI` = paste0("[", num(ci_lo), ", ", num(ci_hi), "]"))
+apa_table(tab, caption = "Mediation Models With Covariates",
+          note = "Condition: 0 = growth, 1 = fixed.")
+```
+
+## Course Extension
+
+```{r class-values, include=FALSE}
+int   <- r$summ_tbl(r$class_fits, "mindset_condition:class_condition")
+cls   <- r$summ_tbl(r$class_fits, "class_condition")
+index <- map_dfr(r$class_med, ~ parameterEstimates(.x, boot.ci.type = r$boot_ci_type) %>%
+                   filter(label == "index_mod_med"))
+```
+
+Course did not interact with condition for the manipulation check,
+`r f_text(r$mc2, "mindset_condition:class_condition")`, or for any outcome (all *F*s
+$\leq$ `r num(max(int$F))`, all uncorrected *p*s $\geq$ `r nz(min(int$p))`). The main
+effect of course on the six outcomes ranged from *p* = `r nz(min(cls$p), 3)` to
+`r nz(max(cls$p), 3)`. The indirect effect did not differ by course for any outcome; all
+confidence intervals for the index of moderated mediation included zero (indices from
+`r num(min(index$est))` to `r num(max(index$est))`).
+
+## Comparison With the Original Study
+
+```{r compare-table, results="asis"}
+d_now <- r$rep_d %>% transmute(outcome, contrast = as.character(contrast), now = effect.size)
+d_old <- r$orig_d %>% pivot_longer(-outcome, names_to = "contrast", values_to = "orig")
+tab <- left_join(d_old, d_now, by = c("outcome", "contrast")) %>%
+  transmute(Outcome = recode(outcome, "Perceived mindset (manip. check)" = "Manipulation check"),
+            Comparison = contrast, `Original d` = num(orig), `Replication d` = num(now))
+apa_table(tab, caption = "Pairwise Effect Sizes in the Original Study and This Replication",
+          note = "d is the first condition minus the second.")
+```
+
+# Discussion
+
+The fixed mindset findings replicated. Students who watched a professor communicate fixed
+mindset beliefs anticipated less belonging, more evaluative concerns, and less engagement,
+interest, and success than students who watched a growth mindset or control professor, and
+anticipated vulnerability mediated the fixed versus growth difference on course outcomes.
+
+Two results differed from the original study. First, the growth mindset and control
+conditions did not differ significantly on belonging, evaluative concerns, or the
+vulnerability composite, although the differences were in the original direction. Second,
+engagement was lower in the fixed than in the control condition, a difference that was not
+significant in the original study. Anticipated engagement and course interest did favor
+the growth over the control professor, as in the original study.
+
+We found no evidence that naming the course Calculus I or Introduction to Astronomy changed
+the effects of professor mindset.
+
+<!-- TO DO: points to develop
+- Interpretation: in this sample, is the effect driven mainly by the harm of fixed mindset
+  statements, with little added benefit of growth statements?
+- Sample differences: one university, psychology research pool, mostly White; the original
+  used an online panel.
+- Extension: the video content was the same under both course names, so the manipulation
+  may have been too weak. The study may also lack power for an interaction.
+- Limitations: anticipated rather than actual outcomes; mediator and outcomes measured at
+  the same time, so mediation is not causal evidence for the b path; exclusions were not
+  pre-registered; age and dropout intentions not measured.
+- CHECK BEFORE WRITING ABOUT IT: our personal mindset mean is much lower (less fixed) than
+  the 4.04 reported for the original Study 1. The article says 1 = strongly disagree, but
+  the original supplement lists 1 = strongly agree for this scale, so the two means may be
+  scored in opposite directions.
+-->
+
+# References
+
+Beilock, S. L., & Willingham, D. T. (2014). Math anxiety: Can teachers help students
+reduce it? *American Educator, 38*(2), 28-32.
+
+Dweck, C. S. (1999). *Self-theories: Their role in motivation, personality, and
+development*. Psychology Press.
+
+Muenks, K., Canning, E. A., LaCosse, J., Green, D. J., Zirkel, S., Garcia, J. A., &
+Murphy, M. C. (2020). Does my professor think my ability can change? Students' perceptions
+of their STEM professors' mindset beliefs predict their psychological vulnerability,
+engagement, and performance in class. *Journal of Experimental Psychology: General*.
+**[ADD VOLUME, PAGES, DOI]**
+
+Murphy, M. C., Steele, C. M., & Gross, J. J. (2007). Signaling threat: How situational
+cues affect women in math, science, and engineering settings. *Psychological Science, 18*,
+879-885. https://doi.org/10.1111/j.1467-9280.2007.01995.x
+
+Rosseel, Y. (2012). lavaan: An R package for structural equation modeling. *Journal of
+Statistical Software, 48*(2), 1-36. https://doi.org/10.18637/jss.v048.i02
+
+Yeager, D. S., & Dweck, C. S. (2012). Mindsets that promote resilience: When students
+believe that personal characteristics can be developed. *Educational Psychologist, 47*,
+302-314. https://doi.org/10.1080/00461520.2012.722805

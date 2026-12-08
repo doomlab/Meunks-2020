@@ -1,0 +1,170 @@
+---
+title: "Deviations from the Pre-registration"
+subtitle: "CREP Replication of Muenks et al. (2020), Study 1"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+source("load_results.R")
+main    <- load_results()
+no_excl <- load_results(list(exclude_attention_fail = FALSE,
+                             exclude_random_responders = FALSE))
+as_reg  <- load_results(list(reverse_belonging_in_vulnerability = FALSE))
+library(tidyverse)
+library(emmeans)
+
+num <- function(x, d = 2) formatC(x, format = "f", digits = d)
+pval <- function(p) ifelse(p < .001, "< .001", sub("^0", "", num(p, 3)))
+
+# participant flow
+real     <- main$d %>% filter(Status %in% main$keep_status)
+assigned <- real %>% filter(!is.na(mindset_condition))
+passed   <- assigned %>% filter(pass_attention %in% TRUE)
+n_noanswer <- sum(is.na(assigned$pass_attention))
+n_wrong    <- nrow(assigned) - nrow(passed) - n_noanswer
+n_random   <- sum(passed$said_random %in% TRUE)
+
+pairs_of <- function(res) as.data.frame(pairs(emmeans(res$fit, ~ mindset_condition),
+                                              adjust = "tukey"))
+```
+
+This file lists every point at which the analyses differ from the pre-registration
+(`OSF PreRegistration.docx`, `PreRegistration_Analyses.docx` and
+`Muenks_prereg.jasp`). All of the decisions below were made at the analysis stage, after
+data collection.
+
+*[Add the OSF registration link and registration date.]*
+
+# Summary
+
+| # | Pre-registered | What we did | Why |
+|:-|:-----|:-----|:-----|
+| 1 | Dropout intentions as a fourth mediation outcome | Not analyzed | It was not measured in our survey |
+| 2 | No exclusion rule | Excluded failed attention checks and self-reported random responding | Data quality; the original study excluded attention-check failures |
+| 3 | Engagement = sum of 4 items / 5 | Sum of 4 items / 4 | Error in the formula |
+| 4 | Vulnerability = (belonging + evaluative concerns) / 2 | Belonging reverse-scored before averaging | The formula averaged two oppositely keyed scales |
+| 5 | Analyses in JASP | Analyses in R | Reproducibility |
+| 6 | JASP file: 1,000 percentile bootstrap samples | 5,000 bias-corrected samples | Matches the written analysis plan and the original study |
+| 7 | JASP file: mediation paths for interest and performance pointed to gender | Paths point to interest and performance | Error in the file |
+| 8 | URM = Black, Hispanic, Indian Subcontinent, Native American, Mixed, Middle Eastern, Pacific Islander | Coded from the survey's seven categories | Several of those groups were not response options |
+
+# Details
+
+## 1. Dropout intentions
+
+The OSF pre-registration names dropout intentions as a possible mediation outcome. The
+survey did not include a dropout intentions item (in the original article this measure
+first appears in Study 2). We ran the mediation models for engagement, interest and
+anticipated performance only.
+
+## 2. Exclusions
+
+The pre-registration did not state exclusion criteria. Of `r nrow(real)` records,
+`r nrow(real) - nrow(assigned)` never reached a video condition. Of the remaining
+`r nrow(assigned)`, we excluded `r n_noanswer` who did not complete the attention checks,
+`r n_wrong` who answered at least one incorrectly, and `r n_random` more who reported
+answering randomly, leaving `r nrow(main$dat)`.
+
+**Effect on results.** Without these exclusions (all `r nrow(no_excl$dat)` assigned
+participants, using whatever data each provided), the effect of condition remained
+significant for every outcome:
+
+```{r excl-table}
+left_join(
+  main$summ_tbl(main$ancova_fits) %>% select(outcome, F_main = F, p_main = p),
+  no_excl$summ_tbl(no_excl$ancova_fits) %>% select(outcome, F_all = F, p_all = p),
+  by = "outcome") %>%
+  transmute(Outcome = outcome, `F (with exclusions)` = num(F_main), p = pval(p_main),
+            `F (no exclusions)` = num(F_all), `p ` = pval(p_all)) %>%
+  knitr::kable()
+```
+
+Pairwise comparisons whose significance (p < .05, Tukey) differs between the two:
+
+```{r excl-pairs}
+changed <- imap_dfr(main$ancova_fits, function(res, nm) {
+  a <- pairs_of(res); b <- pairs_of(no_excl$ancova_fits[[nm]])
+  tibble(Outcome = nm, Comparison = a$contrast, `p (with exclusions)` = a$p.value,
+         `p (no exclusions)` = b$p.value)
+}) %>% filter((`p (with exclusions)` < .05) != (`p (no exclusions)` < .05)) %>%
+  mutate(across(starts_with("p ("), pval))
+if (nrow(changed) > 0) knitr::kable(changed) else cat("None.")
+```
+
+## 3. Engagement divisor
+
+Course engagement has four items, but the pre-registered formula divided their sum by 5.
+We divided by 4, which matches the original study's description (a four-item average on a
+1 to 8 scale). Dividing by 5 multiplies every score by the same constant, so *F*, *p* and
+standardized effect sizes are unchanged. Means and unstandardized estimates differ by that
+constant.
+
+## 4. Psychological vulnerability composite
+
+The pre-registration states that higher composite scores indicate greater vulnerability.
+Higher belonging scores indicate *less* vulnerability, so the pre-registered formula does
+not produce that. As written, the two components had alpha =
+`r num(as_reg$rel$alpha[grepl("^Vulnerability", as_reg$rel$scale)])`; with belonging
+reversed (8 minus belonging), alpha =
+`r num(main$rel$alpha[grepl("^Vulnerability", main$rel$scale)])` (original study: .78).
+
+**Effect on results.** The pre-registered formula gives the following. These values are
+reported for transparency; the composite they are based on is not interpretable as
+vulnerability.
+
+```{r vul-table}
+bind_rows(
+  as_reg$summ_tbl(as_reg$ancova_fits["Vulnerability"]) %>% mutate(version = "As pre-registered"),
+  main$summ_tbl(main$ancova_fits["Vulnerability"]) %>% mutate(version = "Belonging reversed")) %>%
+  transmute(Composite = version, F = num(F), df = paste0(df1, ", ", df2), p = pval(p),
+            `partial eta squared` = num(partial_eta2)) %>%
+  knitr::kable(caption = "Effect of condition on vulnerability")
+
+bind_rows(
+  as_reg$med_table(as_reg$med_fits) %>% mutate(version = "As pre-registered"),
+  main$med_table(main$med_fits) %>% mutate(version = "Belonging reversed")) %>%
+  filter(effect == "indirect") %>%
+  transmute(Composite = version, Outcome = outcome, `Indirect effect` = num(est),
+            `95% CI` = paste0("[", num(ci_lo), ", ", num(ci_hi), "]")) %>%
+  knitr::kable(caption = "Indirect effects (fixed vs. growth)")
+```
+
+## 5. Software
+
+We ran all analyses in R (`04_Data_Analyses/Muenks_analysis.Rmd`) in place of JASP. ANCOVAs
+use Type III sums of squares and Tukey comparisons, as in the JASP file. Mediation models
+were fit with *lavaan* in place of the JASP process module.
+
+## 6. Bootstrap
+
+The written analysis plan follows the original study (5,000 bias-corrected bootstrap
+samples), but the pre-registration JASP file was set to 1,000 percentile samples. We
+followed the written plan.
+
+## 7. Mediation paths in the JASP file
+
+In the pre-registration JASP file, the interest and performance mediation models
+(including the versions with class) list gender as the outcome of the mediated path. Our R
+models use course interest and anticipated performance, as the written plan describes.
+
+## 8. Race/ethnicity coding
+
+The written definition follows the original study. Our survey offered American Indian or
+Alaska Native, Asian, Black or African American, Native Hawaiian or Other Pacific
+Islander, White, Multiple, and Other. We coded White and Asian as 0 and the rest as 1,
+which matches the R code in the pre-registered analysis notes. As a result, South Asian
+students could not be separated from East and Southeast Asian students, and Hispanic and
+Middle Eastern students could not be identified.
+
+# Choices the pre-registration left open
+
+- **Controlling alpha for the class analyses.** The notes say to control alpha when adding
+  the class by condition interaction. We applied a Bonferroni correction across the six
+  interaction tests. Class main effects and follow-up comparisons are not corrected across
+  outcomes.
+- **Class and mediation.** The notes suggest class might affect the *a* path. We tested a
+  model with the *a* path moderated by class and report the index of moderated mediation.
+- **Missing covariates.** Participants without a gender code (including "prefer not to
+  say") are dropped from models with covariates and kept in models without them.
+- **Added output.** Assumption checks, Cohen's *d* for pairwise comparisons, and figures.
