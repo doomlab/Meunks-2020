@@ -1,0 +1,286 @@
+---
+title: ""
+output:
+  bookdown::word_document2:
+    toc: false
+    number_sections: false
+---
+
+<!--
+Numbers come from 04_Data_Analyses/Muenks_analysis.Rmd through load_results.R, so they
+update on re-knit. The sentences describing which effects are significant do NOT update:
+re-read them if the data or analysis change.
+-->
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+library(papaja)
+source("load_results.R")
+r <- load_results()
+library(tidyverse)
+library(emmeans)
+
+num  <- function(x, d = 2) formatC(x, format = "f", digits = d)
+nz   <- function(x, d = 2) sub("^(-?)0\\.", "\\1.", num(x, d))      # no leading zero
+pval <- function(p) ifelse(p < .001, "*p* < .001", paste("*p* =", nz(p, 3)))
+dat  <- r$dat
+
+# participant flow
+real     <- r$d %>% filter(Status %in% r$keep_status)
+assigned <- real %>% filter(!is.na(mindset_condition))
+passed   <- assigned %>% filter(pass_attention %in% TRUE)
+n_noanswer <- sum(is.na(assigned$pass_attention))
+n_wrong    <- nrow(assigned) - nrow(passed) - n_noanswer
+n_random   <- sum(passed$said_random %in% TRUE)
+pct <- function(x) paste0(num(100 * mean(x, na.rm = FALSE), 1), "%")
+race <- function(k) pct(dat$Q28 %in% k)
+
+alpha_of <- function(s) nz(r$rel$alpha[r$rel$scale == s])
+omega_of <- function(s) nz(r$rel$omega[r$rel$scale == s])
+
+# F test for one term of a model
+f_text <- function(res, term = "mindset_condition") {
+  x <- r$summ_row(res, term)
+  paste0("*F*(", x$df1, ", ", x$df2, ") = ", num(x$F), ", ", pval(x$p),
+         ", $\\eta^2_p$ = ", nz(x$partial_eta2))
+}
+# adjusted mean for one condition
+m_text <- function(outcome, cond) {
+  e <- as.data.frame(emmeans(r$ancova_fits[[outcome]]$fit, ~ mindset_condition))
+  x <- e[e$mindset_condition == cond, ]
+  paste0("*M* = ", num(x$emmean), ", *SE* = ", num(x$SE))
+}
+# Tukey p and Cohen's d for one pair, e.g. "fixed - growth"
+pair_text <- function(fit, pair) {
+  emm <- emmeans(fit, ~ mindset_condition)
+  w <- list("fixed - growth"   = c(0, -1, 1), "fixed - control" = c(-1, 0, 1),
+            "growth - control" = c(-1, 1, 0))[pair]
+  p <- as.data.frame(contrast(emmeans(fit, ~ mindset_condition), "pairwise"))
+  both <- strsplit(pair, " - ")[[1]]
+  hit  <- p$contrast %in% c(paste(both[1], "-", both[2]), paste(both[2], "-", both[1]))
+  tuk  <- ptukey(abs(p$t.ratio[hit]) * sqrt(2), 3, p$df[hit], lower.tail = FALSE)
+  d    <- as.data.frame(eff_size(emm, sigma = sigma(fit), edf = df.residual(fit),
+                                 method = w))$effect.size
+  paste0(pval(tuk), ", *d* = ", num(d))
+}
+pr <- function(outcome, pair) pair_text(r$ancova_fits[[outcome]]$fit, pair)
+
+med <- r$med_table(r$med_fits)
+ind <- function(o) {
+  x <- med[med$outcome == o & med$effect == "indirect", ]
+  paste0("*ab* = ", num(x$est), ", *SE* = ", num(x$se), ", 95% CI [",
+         num(x$ci_lo), ", ", num(x$ci_hi), "]")
+}
+```
+
+# Results
+
+## Analysis Plan
+
+Of `r nrow(assigned)` participants who reached a video condition, we excluded
+`r n_noanswer` who did not complete the attention checks, `r n_wrong` who answered at
+least one incorrectly, and `r n_random` who reported answering randomly, leaving
+`r nrow(dat)` for analysis. We tested the manipulation check with an analysis of variance.
+Each outcome was analyzed with an analysis of covariance with gender, underrepresented
+racial minority (URM) status, and personal mindset as covariates, followed by
+Tukey-adjusted comparisons. Cohen's *d* used the model residual standard deviation.
+Mediation models compared the fixed (1) and growth (0) conditions, with psychological
+vulnerability as the mediator, the same covariates, and 5,000 bias-corrected bootstrap
+samples, using *lavaan* (Rosseel, 2012) in R. For the course extension, we added course
+(Calculus I or Introduction to Astronomy) and its interaction with condition, applying a
+Bonferroni correction across the six interaction tests, and tested whether course
+moderated the path from condition to vulnerability. Deviations from the pre-registration
+are listed in a supplemental file.
+
+Table \@ref(tab:cor-table) gives descriptive statistics, reliabilities, and correlations.
+
+```{r cor-table, results="asis"}
+vars <- c("Perceived fixed mindset" = "mindset_dv", "URM" = "ethnicity_rescaled",
+          "Gender" = "gender_rescaled", "Personal fixed mindset" = "personal_mindset_avg",
+          "Vulnerability" = "psyc_vulnerable", "Belonging" = "belonging_avg",
+          "Evaluative concerns" = "eval_concerns_avg", "Engagement" = "engagement_avg",
+          "Interest" = "course_interest_avg", "Performance" = "course_performance_avg")
+ct <- psych::corr.test(dat[vars], use = "pairwise", adjust = "none")
+cells <- matrix("", length(vars), length(vars))
+for (i in seq_along(vars)) for (j in seq_len(i - 1))
+  cells[i, j] <- paste0(nz(ct$r[i, j]),
+                        if (ct$p[i, j] < .01) "**" else if (ct$p[i, j] < .05) "*" else "")
+colnames(cells) <- seq_along(vars)
+binary <- vars %in% c("ethnicity_rescaled", "gender_rescaled")
+tab <- data.frame(Variable = paste0(seq_along(vars), ". ", names(vars)),
+                  cells[, -length(vars)], check.names = FALSE)
+tab$M  <- ifelse(binary, "-", num(colMeans(dat[vars], na.rm = TRUE)))
+tab$SD <- ifelse(binary, "-", num(sapply(dat[vars], sd, na.rm = TRUE)))
+scale_name <- c(mindset_dv = "Professor mindset (manip. check)",
+                personal_mindset_avg = "Personal mindset",
+                psyc_vulnerable = "Vulnerability (belonging + eval. concerns)",
+                belonging_avg = "Belonging", eval_concerns_avg = "Evaluative concerns",
+                engagement_avg = "Engagement", course_interest_avg = "Course interest",
+                course_performance_avg = "Course performance")
+rel_row <- match(scale_name[vars], r$rel$scale)
+tab$alpha <- ifelse(is.na(rel_row), "-", nz(r$rel$alpha[rel_row]))
+tab$omega <- ifelse(is.na(r$rel$omega[rel_row]), "-", nz(r$rel$omega[rel_row]))
+apa_table(tab, caption = "Correlations, Descriptive Statistics, and Reliability",
+          note = "URM: 0 = White or Asian, 1 = other categories. Gender: 0 = female, 1 = male. Correlations are pairwise. * p < .05, ** p < .01.")
+```
+
+## Manipulation Check
+
+Perceived professor mindset differed across conditions, `r f_text(r$mc1)`. The fixed
+mindset professor was seen as holding a more fixed mindset than the growth mindset
+professor (`r pair_text(r$mc1$fit, "fixed - growth")`) and the control professor
+(`r pair_text(r$mc1$fit, "fixed - control")`), and the growth mindset professor as less
+fixed than the control professor (`r pair_text(r$mc1$fit, "growth - control")`).
+
+## Psychological Vulnerability
+
+Table \@ref(tab:ancova-table) summarizes the models, and Figure \@ref(fig:means-figure)
+shows the adjusted means.
+
+Condition affected belonging, `r f_text(r$ancova_fits[["Belonging"]])`. Students
+anticipated less belonging with the fixed mindset professor (`r m_text("Belonging", "fixed")`)
+than with the growth mindset professor (`r m_text("Belonging", "growth")`;
+`r pr("Belonging", "fixed - growth")`) or the control professor
+(`r m_text("Belonging", "control")`; `r pr("Belonging", "fixed - control")`). The growth
+and control conditions did not differ (`r pr("Belonging", "growth - control")`).
+
+Condition also affected evaluative concerns,
+`r f_text(r$ancova_fits[["Evaluative concerns"]])`. Concerns were higher in the fixed
+condition (`r m_text("Evaluative concerns", "fixed")`) than in the growth
+(`r m_text("Evaluative concerns", "growth")`;
+`r pr("Evaluative concerns", "fixed - growth")`) or control conditions
+(`r m_text("Evaluative concerns", "control")`;
+`r pr("Evaluative concerns", "fixed - control")`), which did not differ
+(`r pr("Evaluative concerns", "growth - control")`).
+
+The vulnerability composite showed the same pattern,
+`r f_text(r$ancova_fits[["Vulnerability"]])`: fixed (`r m_text("Vulnerability", "fixed")`)
+versus growth (`r pr("Vulnerability", "fixed - growth")`), fixed versus control
+(`r pr("Vulnerability", "fixed - control")`), and growth versus control
+(`r pr("Vulnerability", "growth - control")`).
+
+## Course Outcomes
+
+Condition affected anticipated engagement, `r f_text(r$ancova_fits[["Engagement"]])`.
+Engagement was lowest in the fixed condition (`r m_text("Engagement", "fixed")`), compared
+with growth (`r m_text("Engagement", "growth")`; `r pr("Engagement", "fixed - growth")`)
+and control (`r m_text("Engagement", "control")`;
+`r pr("Engagement", "fixed - control")`), and higher in the growth than the control
+condition (`r pr("Engagement", "growth - control")`).
+
+Condition affected course interest, `r f_text(r$ancova_fits[["Course interest"]])`.
+Interest was lower in the fixed condition (`r m_text("Course interest", "fixed")`) than
+the growth (`r m_text("Course interest", "growth")`;
+`r pr("Course interest", "fixed - growth")`) and control conditions
+(`r m_text("Course interest", "control")`;
+`r pr("Course interest", "fixed - control")`), and higher in the growth than the control
+condition (`r pr("Course interest", "growth - control")`).
+
+Condition affected anticipated performance,
+`r f_text(r$ancova_fits[["Course performance"]])`. Anticipated performance was lower in
+the fixed condition (`r m_text("Course performance", "fixed")`) than the growth
+(`r m_text("Course performance", "growth")`;
+`r pr("Course performance", "fixed - growth")`) and control conditions
+(`r m_text("Course performance", "control")`;
+`r pr("Course performance", "fixed - control")`). The growth and control conditions did
+not differ significantly (`r pr("Course performance", "growth - control")`).
+
+## Robustness Checks
+
+```{r robust-values, include=FALSE}
+robust <- map_dfr(r$ancova_fits, function(res) {
+  old <- options(contrasts = c("contr.sum", "contr.poly")); on.exit(options(old))
+  a <- car::Anova(res$fit, type = 3, white.adjust = "hc3")
+  tibble(F = a["mindset_condition", "F"], p = a["mindset_condition", "Pr(>F)"])
+})
+nocov <- r$summ_tbl(r$nocov_fits)
+nc <- function(outcome) pair_text(r$nocov_fits[[outcome]]$fit, "growth - control")
+```
+
+Group variances were unequal for several outcomes (Levene's test), and residuals for
+course interest and anticipated performance departed from normality (Shapiro-Wilk). With
+heteroscedasticity-consistent (HC3) standard errors, the effect of condition remained
+significant for all six outcomes (all *F*s $\geq$ `r num(min(robust$F))`, all *p*s
+< .001).
+
+Without covariates, condition again affected all six outcomes (all *F*s $\geq$
+`r num(min(nocov$F))`, all *p*s < .001). Two growth versus control comparisons that were
+not significant with covariates were significant without them: belonging
+(`r nc("Belonging")`) and anticipated performance (`r nc("Course performance")`).
+
+<!-- TO DO: add the no-covariate results to a supplement (analysis HTML, Table S1). -->
+
+```{r ancova-table, results="asis"}
+tab <- map_dfr(names(r$outcomes), function(nm) {
+  res <- r$ancova_fits[[nm]]
+  one <- function(term) {
+    x <- r$summ_row(res, term)
+    paste0(num(x$F), " (", if (x$p < .001) "< .001" else nz(x$p, 3), ")")
+  }
+  tibble(Outcome = nm, Condition = one("mindset_condition"),
+         URM = one("ethnicity_rescaled"), Gender = one("gender_rescaled"),
+         `Personal mindset` = one("personal_mindset_avg"),
+         `Residual df` = as.character(r$summ_row(res, "mindset_condition")$df2))
+})
+apa_table(tab, caption = "ANCOVA Results: F (p) for Each Term",
+          note = "Condition has 2 numerator degrees of freedom; each covariate has 1.")
+```
+
+```{r means-figure, fig.cap="Adjusted means by professor mindset condition. Error bars are 95% confidence intervals. Scale ranges differ across outcomes.", fig.width=7, fig.height=4.5}
+imap_dfr(r$ancova_fits, ~ as.data.frame(emmeans(.x$fit, ~ mindset_condition)) %>%
+           mutate(outcome = .y)) %>%
+  mutate(outcome = factor(outcome, names(r$outcomes))) %>%
+  ggplot(aes(mindset_condition, emmean)) +
+  geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL)) +
+  facet_wrap(~ outcome, scales = "free_y") +
+  labs(x = "Professor mindset condition", y = "Adjusted mean") +
+  theme_apa()
+```
+
+## Mediation
+
+Comparing the fixed and growth conditions (*n* = `r nrow(r$med_dat)`), the fixed mindset
+professor was associated with greater anticipated vulnerability, which in turn predicted
+lower engagement (`r ind("Engagement")`), interest (`r ind("Interest")`), and performance
+(`r ind("Performance")`). Direct effects of condition remained for engagement and interest
+but not performance (Table \@ref(tab:med-table)).
+
+```{r med-table, results="asis"}
+tab <- med %>%
+  mutate(path = dplyr::recode(effect, a = "a (condition to vulnerability)",
+                       b = "b (vulnerability to outcome)", cp = "Direct (c')",
+                       indirect = "Indirect (ab)", total = "Total")) %>%
+  transmute(Outcome = outcome, Path = path, Estimate = num(est), SE = num(se),
+            `95% CI` = paste0("[", num(ci_lo), ", ", num(ci_hi), "]"))
+apa_table(tab, caption = "Mediation Models With Covariates",
+          note = "Condition: 0 = growth, 1 = fixed.")
+```
+
+## Course Extension
+
+```{r class-values, include=FALSE}
+int   <- r$summ_tbl(r$class_fits, "mindset_condition:class_condition")
+cls   <- r$summ_tbl(r$class_fits, "class_condition")
+index <- map_dfr(r$class_med, ~ parameterEstimates(.x, boot.ci.type = r$boot_ci_type) %>%
+                   filter(label == "index_mod_med"))
+```
+
+Course did not interact with condition for the manipulation check,
+`r f_text(r$mc2, "mindset_condition:class_condition")`, or for any outcome (all *F*s
+$\leq$ `r num(max(int$F))`, all uncorrected *p*s $\geq$ `r nz(min(int$p))`). The main
+effect of course on the six outcomes ranged from *p* = `r nz(min(cls$p), 3)` to
+`r nz(max(cls$p), 3)`. The indirect effect did not differ by course for any outcome; all
+confidence intervals for the index of moderated mediation included zero (indices from
+`r num(min(index$est))` to `r num(max(index$est))`).
+
+## Comparison With the Original Study
+
+```{r compare-table, results="asis"}
+d_now <- r$rep_d %>% transmute(outcome, contrast = as.character(contrast), now = effect.size)
+d_old <- r$orig_d %>% pivot_longer(-outcome, names_to = "contrast", values_to = "orig")
+tab <- left_join(d_old, d_now, by = c("outcome", "contrast")) %>%
+  transmute(Outcome = dplyr::recode(outcome, "Perceived mindset (manip. check)" = "Manipulation check"),
+            Comparison = contrast, `Original d` = num(orig), `Replication d` = num(now))
+apa_table(tab, caption = "Pairwise Effect Sizes in the Original Study and This Replication",
+          note = "d is the first condition minus the second.")
+```

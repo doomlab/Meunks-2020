@@ -2796,10 +2796,10 @@ fix_engagement_divisor &lt;- TRUE
 # NOTE (deviation from the pre-registered JASP formula): the pre-registration says
 # &quot;higher numbers indicate greater psychological vulnerability&quot;, but its formula,
 # (belonging + eval_concerns) / 2, averages a positively keyed scale (belonging) with
-# a negatively keyed one (evaluative concerns). With the real data the two correlate
-# at r = -.68 and the unflipped composite has alpha = -4.03; flipping belonging gives
-# alpha = .80 (the paper reports .78) and makes higher = more vulnerable on both
-# parts. Set FALSE to reproduce the pre-registered formula exactly.
+# a negatively keyed one (evaluative concerns). In the analyzed sample the two
+# correlate at r = -.73 and the unflipped composite has alpha = -5.14; flipping
+# belonging gives alpha = .84 (the paper reports .78) and makes higher = more
+# vulnerable on both parts. Set FALSE to reproduce the pre-registered formula exactly.
 reverse_belonging_in_vulnerability &lt;- TRUE
 
 # Mediation bootstrap: 5,000 bias-corrected resamples, as in the original paper and
@@ -10924,7 +10924,7 @@ imap_dfr(class_med, ~ parameterEstimates(.x, boot.ci.type = boot_ci_type) %&gt;%
 ## LAPACK: /Library/Frameworks/R.framework/Versions/4.5-arm64/Resources/lib/libRlapack.dylib;  LAPACK version 3.12.1
 ## 
 ## locale:
-## [1] en_US/en_US/en_US/C/en_US/en_US
+## [1] en_US.UTF-8/en_US.UTF-8/en_US.UTF-8/C/en_US.UTF-8/en_US.UTF-8
 ## 
 ## time zone: Europe/Berlin
 ## tzcode source: internal
