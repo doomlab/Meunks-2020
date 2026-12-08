@@ -8,7 +8,7 @@ Conducted at Missouri State University.
 
 ## Overview
 
-Participants watch a video clip of a professor going over course expectations, in which the professor expresses a fixed mindset, a growth mindset, or a control message. They then rate their anticipated belonging, evaluative concerns, course engagement, course interest, anticipated course performance, and dropout intentions.
+Participants watch a video clip of a professor going over course expectations, in which the professor expresses a fixed mindset, a growth mindset, or a control message. They then rate their anticipated belonging, evaluative concerns, course engagement, course interest, and anticipated course performance.
 
 **Differences from the original study**
 
@@ -17,7 +17,7 @@ Participants watch a video clip of a professor going over course expectations, i
 
 **Hypothesis:** relative to the control and growth mindset conditions, students in the fixed mindset condition will report more evaluative concerns, less anticipated engagement, less interest, and lower anticipated performance.
 
-**Planned analyses** (following the original study): correlations among variables, ANCOVAs with race, gender, and personal mindset beliefs as covariates, and mediation analyses with professor mindset as the predictor, psychological vulnerability as the mediator, and engagement, interest, anticipated performance, and dropout intentions as outcomes (one model per outcome).
+**Planned analyses** (following the original study): correlations among variables, ANCOVAs with race, gender, and personal mindset beliefs as covariates, and mediation analyses with professor mindset as the predictor, psychological vulnerability as the mediator, and engagement, interest, and anticipated performance as outcomes (one model per outcome).
 
 ## Repository structure
 
@@ -26,13 +26,9 @@ Participants watch a video clip of a professor going over course expectations, i
 | `01_Ethics/` | IRB application and informed consent form |
 | `02_Materials/` | Original study materials, the Qualtrics survey (`.qsf`), and a PDF export of the survey |
 | `03_PreRegistration/` | OSF pre-registration, planned analyses, and the JASP pre-registration file |
-| `04_Data_Analyses/` | JASP analysis file (Fall 2025 data) |
+| `04_Data_Analyses/` | JASP analysis file |
 
 The analysis files are JASP (`.jasp`) files. Open them with [JASP](https://jasp-stats.org/).
-
-## Status
-
-Data were collected in Fall 2025 (Qualtrics export dated November 10, 2025).
 
 ## License
 

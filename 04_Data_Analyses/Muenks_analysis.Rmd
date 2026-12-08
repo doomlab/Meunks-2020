@@ -1,0 +1,746 @@
+---
+title: "CREP Replication of Muenks et al. (2020), Study 1: Analyses"
+subtitle: "R re-implementation of `Muenks_analysis.jasp`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+
+library(tidyverse)
+library(psych)      # alpha / omega
+library(car)        # Type III ANOVA, Levene
+library(emmeans)    # marginal means, Tukey post hocs
+library(effectsize) # partial eta squared
+library(lavaan)     # mediation
+library(knitr)
+
+set.seed(1234)      # same seed as the JASP file
+```
+
+## Pre-registration Fixes
+
+```{r switches}
+# The JASP file that holds the Qualtrics data. The data are read straight out of
+# it (a .jasp file is a zip containing a SQLite database).
+data_file <- "Muenks+Fall+2025_December+1,+2026_07.43.jasp"
+
+# Which Qualtrics "Response Type" (Status) values to keep (0 = real response,
+# 1 = preview, 2 = survey test).
+keep_status <- c(0)
+
+# Drop people who fail the two instructed-response items
+# (attention_check_1 should be 6, attention_check_2 should be 1)?
+# JASP did not exclude anyone.
+exclude_attention_fail <- TRUE
+
+# Drop people who said they answered randomly (attn_check_2 == 1, "Yes")?
+exclude_random_responders <- TRUE
+
+# Reverse-score the reverse-keyed items (prof_questions_3, prof_questions_2_2,
+# prof_questions_2_4, prof_questions_3_4, prof_questions_7_3)?
+# TRUE matches the JASP file and the pre-registration: the raw Qualtrics export is
+# NOT reversed, and these are the five columns that were edited in place in JASP.
+reverse_items <- TRUE
+
+# NOTE (deviation from the pre-registration and the JASP file): both of those
+# computed engagement as (sum of 4 items) / 5. There are only four engagement items
+# (prof_questions_5_1 to 5_4), so dividing by 5 shrinks every score by 20% and is
+# almost certainly a typo carried over from a five-item scale. The original paper
+# (Muenks et al., 2020, Study 1 Measures) confirms a "four-item measure ... averaged
+# to form a course engagement composite", rated 1-8. We divide by 4.
+# It changes means (and the intercepts / unstandardised effects) but not the pattern
+# of results, because the rescaling is the same for everyone. Set FALSE to reproduce
+# the pre-registered formula exactly.
+fix_engagement_divisor <- TRUE
+
+# Reverse belonging (8 - belonging) when forming the vulnerability composite?
+# NOTE (deviation from the pre-registered JASP formula): the pre-registration says
+# "higher numbers indicate greater psychological vulnerability", but its formula,
+# (belonging + eval_concerns) / 2, averages a positively keyed scale (belonging) with
+# a negatively keyed one (evaluative concerns). With the real data the two correlate
+# at r = -.68 and the unflipped composite has alpha = -4.03; flipping belonging gives
+# alpha = .80 (the paper reports .78) and makes higher = more vulnerable on both
+# parts. Set FALSE to reproduce the pre-registered formula exactly.
+reverse_belonging_in_vulnerability <- TRUE
+
+# Mediation bootstrap: 5,000 bias-corrected resamples, as in the original paper and
+# the written analysis plan. The pre-registration JASP file used 1,000 percentile
+# resamples.
+n_boot <- 5000
+boot_ci_type <- "bca.simple" # "bca.simple" (bias-corrected) or "perc" (JASP)
+```
+
+## Data and variables
+
+The data are extracted directly from the `.jasp` file named in `data_file`; no separate data file is needed. 
+
+```{r data}
+read_jasp_data <- function(path) {
+  exdir <- tempfile("jasp_"); dir.create(exdir)
+  on.exit(unlink(exdir, recursive = TRUE))
+  unzip(path, files = "internal.sqlite", exdir = exdir)
+  con <- DBI::dbConnect(RSQLite::SQLite(), file.path(exdir, "internal.sqlite"))
+  on.exit(DBI::dbDisconnect(con), add = TRUE, after = FALSE)
+
+  cols <- DBI::dbGetQuery(con, "SELECT id, name, columnType FROM Columns ORDER BY colIdx")
+
+  # Blank padding rows have no ResponseId (the nominal column's integer code is NULL)
+  rid  <- cols$id[cols$name == "ResponseId"]
+  rows <- DBI::dbGetQuery(con, paste0("SELECT rowNumber FROM DataSet_1 WHERE Column_",
+                                      rid, "_INT IS NOT NULL AND Column_", rid,
+                                      "_INT <> -2147483648"))$rowNumber
+
+  # Identifying / non-analytic columns: never loaded into the analysis data
+  # they are blanked out on the jasp file 
+  drop_cols <- c("StartDate", "EndDate", "RecordedDate", "IPAddress", "ResponseId",
+                 "RecipientLastName", "RecipientFirstName", "RecipientEmail",
+                 "ExternalReference", "LocationLatitude", "LocationLongitude",
+                 "DistributionChannel", "UserLanguage", "Q23", "id")
+  cols <- cols[!cols$name %in% drop_cols &
+               !grepl("_(First_Click|Last_Click|Click_Count)$", cols$name) &
+               cols$columnType == "scale", ]   # all remaining variables are numeric
+
+  # JASP stores missing values as the string "nan" inside numeric columns, and
+  # RSQLite would silently turn those into 0, so read every column as text first.
+  sel <- paste0("CAST(Column_", cols$id, "_DBL AS TEXT) AS \"", cols$name, "\"",
+                collapse = ", ")
+  dat <- DBI::dbGetQuery(con, paste0("SELECT ", sel, " FROM DataSet_1 WHERE rowNumber IN (",
+                                     paste(rows, collapse = ","), ")"))
+
+  out <- as_tibble(lapply(dat, function(x) {
+    x <- suppressWarnings(as.numeric(x))
+    x[is.nan(x)] <- NA
+    x
+  }))
+  out
+}
+
+raw <- read_jasp_data(data_file)
+cat("Rows in file:", nrow(raw), "\n")
+```
+
+## Condition assignment
+
+Condition comes from the Qualtrics viewing-order columns, using the recodes in the
+pre-registration: `FL_14_DO_*` for professor mindset and `FL_21_DO_*` for class
+(Calculus I vs Introduction to Astronomy). The export must therefore be downloaded
+with "Export viewing order data for randomized surveys" ticked.
+
+As a cross-check, the mindset condition is also inferred from which video-block
+timing question was answered (Q24 = fixed, Q25 = growth, Q26 = control).
+
+```{r condition-source}
+raw <- raw %>% mutate(
+  mindset_condition = case_when(FL_14_DO_FixedMindsetCondition  %in% 1 ~ "fixed",
+                                FL_14_DO_GrowthMindsetCondition %in% 1 ~ "growth",
+                                FL_14_DO_ControlCondition       %in% 1 ~ "control"),
+  class_condition   = case_when(FL_21_DO_Introduction_Calculus  %in% 1 ~ "calculus",
+                                FL_21_DO_Introduction_Astronomy %in% 1 ~ "astronomy"),
+  mindset_from_timing = case_when(!is.na(Q24_Page_Submit) ~ "fixed",
+                                  !is.na(Q25_Page_Submit) ~ "growth",
+                                  !is.na(Q26_Page_Submit) ~ "control"))
+
+# Cross-check: among people who watched a video, the two codings should agree
+table(viewing_order = raw$mindset_condition, timing = raw$mindset_from_timing,
+      useNA = "ifany")
+has_class <- any(!is.na(raw$class_condition))
+cat("Class condition available:", has_class, "\n")
+```
+
+## Scoring
+
+```{r scoring}
+rev_item <- function(x, k) (k + 1) - x   # k = number of scale points
+
+d <- raw
+
+if (reverse_items) {
+  d <- d %>% mutate(
+    prof_questions_3   = rev_item(prof_questions_3, 6),
+    prof_questions_2_2 = rev_item(prof_questions_2_2, 6),
+    prof_questions_2_4 = rev_item(prof_questions_2_4, 6),
+    prof_questions_3_4 = rev_item(prof_questions_3_4, 7),
+    prof_questions_7_3 = rev_item(prof_questions_7_3, 8)
+  )
+}
+
+m <- function(data, pattern) rowMeans(data[pattern], na.rm = FALSE)
+
+d <- d %>%
+  mutate(
+    # --- design variables (same recodes as the JASP R columns) ---
+    mindset_condition = factor(mindset_condition,
+                               levels = c("control", "growth", "fixed")),   # control = reference, leftmost
+    class_condition = factor(class_condition),
+    # JASP called this "mindset_growth" but it is 1 = FIXED, 0 = GROWTH, NA = control
+    fixed_vs_growth = case_when(mindset_condition == "fixed"  ~ 1,
+                                mindset_condition == "growth" ~ 0),
+    # --- covariates ---
+    gender_rescaled    = case_when(Q27 == 1 ~ 1, Q27 == 2 ~ 0),     # 1 = male, 0 = female
+    ethnicity_rescaled = case_when(Q28 %in% c(5, 2) ~ 0,            # White, Asian = 0
+                                   Q28 %in% c(1, 3, 4, 6, 7) ~ 1),  # all others = 1
+    personal_mindset_avg = m(., paste0("prof_questions_2_", 1:4)),
+    # --- manipulation check ---
+    mindset_dv = m(., paste0("prof_questions_", 1:4)),
+    # --- outcomes ---
+    belonging_avg   = m(., paste0("prof_questions_3_", 1:5)),
+    eval_concerns_avg = m(., paste0("prof_questions_4_", 1:5)),
+    engagement_avg  = rowSums(.[paste0("prof_questions_5_", 1:4)]) /
+                      if (fix_engagement_divisor) 4 else 5,
+    course_interest_avg    = m(., paste0("prof_questions_6_", 1:3)),
+    course_performance_avg = m(., paste0("prof_questions_7_", 1:3)),
+    psyc_vulnerable = if (reverse_belonging_in_vulnerability)
+      ((8 - belonging_avg) + eval_concerns_avg) / 2
+      else (belonging_avg + eval_concerns_avg) / 2,
+    # --- quality flags ---
+    pass_attention = attention_check_1 == 6 & attention_check_2 == 1,
+    said_random    = attn_check_2 == 1
+  )
+```
+
+## Data quality
+
+```{r quality}
+d %>%
+  filter(!is.na(mindset_dv)) %>%
+  summarise(
+    n_with_data        = n(),
+    n_status0_real     = sum(Status == 0),
+    n_status_other     = sum(Status != 0),
+    median_duration_s  = median(Duration__in_seconds_),
+    n_pass_attention   = sum(pass_attention, na.rm = TRUE),
+    n_said_random      = sum(said_random, na.rm = TRUE)
+  ) %>% kable()
+```
+
+```{r quality-tables}
+table(Status = d$Status, has_data = !is.na(d$mindset_dv))
+table(d$mindset_condition, useNA = "ifany")
+if (has_class) table(d$mindset_condition, d$class_condition, useNA = "ifany")
+```
+
+Apply the exclusion switches:
+
+```{r filter}
+dat <- d %>% filter(Status %in% keep_status)
+if (exclude_attention_fail)      dat <- dat %>% filter(pass_attention %in% TRUE)
+if (exclude_random_responders)   dat <- dat %>% filter(!(said_random %in% TRUE))
+dat <- dat %>% filter(!is.na(mindset_condition))   # drops people who quit before the video
+cat("Rows analyzed:", nrow(dat), "\n")
+
+# information about final rows
+table(Status = dat$Status, has_data = !is.na(dat$mindset_dv))
+table(dat$mindset_condition, useNA = "ifany")
+if (has_class) table(dat$mindset_condition, dat$class_condition, useNA = "ifany")
+```
+
+## Reliability
+
+The JASP file used Cronbach's alpha for most scales and McDonald's omega for
+engagement and course performance.
+
+```{r reliability}
+scales <- list(
+  "Professor mindset (manip. check)" = paste0("prof_questions_", 1:4),
+  "Personal mindset"                 = paste0("prof_questions_2_", 1:4),
+  "Belonging"                        = paste0("prof_questions_3_", 1:5),
+  "Evaluative concerns"              = paste0("prof_questions_4_", 1:5),
+  "Engagement"                       = paste0("prof_questions_5_", 1:4),
+  "Course interest"                  = paste0("prof_questions_6_", 1:3),
+  "Course performance"               = paste0("prof_questions_7_", 1:3)
+)
+
+rel <- map_dfr(names(scales), function(nm) {
+  items <- dat[scales[[nm]]]
+  a <- psych::alpha(items, check.keys = FALSE, warnings = FALSE)
+  tibble(scale = nm, k = ncol(items), n = sum(complete.cases(items)),
+         alpha = a$total$raw_alpha, std_alpha = a$total$std.alpha,
+         mean_inter_item_r = a$total$average_r)
+})
+# Vulnerability: two-component composite
+vul <- dat[c("belonging_avg", "eval_concerns_avg")]
+if (reverse_belonging_in_vulnerability) vul$belonging_avg <- 8 - vul$belonging_avg
+rel <- bind_rows(rel, tibble(scale = "Vulnerability (belonging + eval. concerns)",
+  k = 2, n = sum(complete.cases(vul)),
+  alpha = psych::alpha(vul, check.keys = FALSE, warnings = FALSE)$total$raw_alpha,
+  std_alpha = NA, mean_inter_item_r = cor(vul, use = "complete")[1, 2]))
+# McDonald's omega (one-factor model) for the two scales where JASP used it
+omega_one <- function(items) {
+  fit <- cfa(paste("f =~", paste(names(items), collapse = " + ")),
+             data = items, std.lv = TRUE)
+  est <- lavInspect(fit, "est")
+  common <- sum(est$lambda)^2
+  common / (common + sum(diag(est$theta)))
+}
+rel$omega <- NA_real_
+for (nm in c("Engagement", "Course performance"))
+  rel$omega[rel$scale == nm] <- omega_one(dat[scales[[nm]]])
+kable(rel, digits = 2)
+```
+
+## Descriptives and correlations
+
+```{r descriptives}
+cont_vars <- c("mindset_dv", "personal_mindset_avg", "psyc_vulnerable", "belonging_avg",
+               "eval_concerns_avg", "engagement_avg", "course_interest_avg",
+               "course_performance_avg")
+
+psych::describe(dat[cont_vars])[, c("n", "mean", "sd", "min", "max", "skew", "kurtosis")] %>%
+  kable(digits = 2, caption = "Continuous variables")
+```
+
+Gender and race/ethnicity are categorical, so they are summarised as counts. Missing
+includes "prefer not to say" for gender.
+
+```{r descriptives-categorical}
+dat %>%
+  transmute(Gender = case_when(gender_rescaled == 1 ~ "Male (1)",
+                               gender_rescaled == 0 ~ "Female (0)",
+                               TRUE ~ "Missing / prefer not to say"),
+            `Race/ethnicity` = case_when(ethnicity_rescaled == 1 ~ "URM (1)",
+                                         ethnicity_rescaled == 0 ~ "White, Asian (0)",
+                                         TRUE ~ "Missing")) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "category") %>%
+  count(variable, category) %>%
+  group_by(variable) %>% mutate(percent = 100 * n / sum(n)) %>%
+  kable(digits = 1, caption = "Categorical variables")
+```
+
+```{r by-condition}
+by_vars <- c("mindset_dv", "psyc_vulnerable", "belonging_avg", "eval_concerns_avg",
+             "engagement_avg", "course_interest_avg", "course_performance_avg")
+cond_levels <- c("control", "growth", "fixed")
+
+by_cond <- dat %>%
+  pivot_longer(all_of(by_vars), names_to = "variable", values_to = "value") %>%
+  group_by(variable, condition = mindset_condition) %>%
+  summarise(M = mean(value, na.rm = TRUE), SD = sd(value, na.rm = TRUE),
+            n = sum(!is.na(value)), .groups = "drop") %>%
+  mutate(variable = factor(variable, by_vars),
+         condition = factor(condition, cond_levels)) %>%
+  arrange(variable, condition) %>%
+  pivot_wider(id_cols = variable, names_from = condition, values_from = c(M, SD, n),
+              names_glue = "{condition}_{.value}") %>%
+  select(variable, all_of(paste(rep(cond_levels, each = 3), c("M", "SD", "n"), sep = "_")))
+kable(by_cond, digits = 2, caption = "Mean, SD and n by mindset condition")
+```
+
+```{r correlations}
+# Gender and race/ethnicity are 0/1, so their r values are point-biserial (phi
+# between the two). Positive r = higher among male (gender) or URM (ethnicity).
+cor_vars <- c(cont_vars, "gender_rescaled", "ethnicity_rescaled")
+cm <- psych::corr.test(dat[cor_vars], use = "pairwise")
+kable(round(cm$r, 2), caption = "Pearson r (pairwise)")
+kable(round(cm$p, 3), caption = "p values (unadjusted)")
+```
+
+## Manipulation check
+
+### Condition only (JASP "ANCOVA Manipulation Check")
+
+```{r mc-fun}
+# Type III ANOVA with sum-to-zero contrasts (matches JASP's Type III SS),
+# partial eta squared with CI, assumption checks, and Tukey post hocs.
+# Adjusted (model-based) means with 95% CI over the raw data. If the model has a
+# class term, the means are shown by class as well.
+plot_means <- function(fit, ylab = NULL) {
+  y <- names(fit$model)[1]
+  by_class <- "class_condition" %in% names(fit$model)
+  emm <- as.data.frame(emmeans(fit, if (by_class) ~ mindset_condition * class_condition
+                                    else ~ mindset_condition))
+  pd <- position_dodge(.4)
+  g <- ggplot(emm, aes(mindset_condition, emmean)) +
+    labs(x = "Professor mindset condition", y = ylab %||% y,
+         caption = "Points with bars: adjusted means with 95% CI. Faint dots: raw data.") +
+    theme_minimal()
+  if (by_class) {
+    g + geom_point(data = fit$model, aes(y = .data[[y]], colour = class_condition),
+                   position = position_jitterdodge(jitter.width = .15, dodge.width = .4),
+                   alpha = .15) +
+      geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL, colour = class_condition),
+                      position = pd) + labs(colour = "Class")
+  } else {
+    g + geom_jitter(data = fit$model, aes(y = .data[[y]]), width = .15, alpha = .15,
+                    colour = "grey40") +
+      geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL), size = .7)
+  }
+}
+
+run_anova <- function(formula, data, post_hoc = ~ mindset_condition, quiet = FALSE,
+                      ylab = NULL) {
+  old <- options(contrasts = c("contr.sum", "contr.poly")); on.exit(options(old))
+  fit <- lm(formula, data = data)
+  at  <- car::Anova(fit, type = 3)
+  es  <- effectsize::eta_squared(at, partial = TRUE, ci = 0.95)
+  if (quiet) return(invisible(list(fit = fit, anova = at, eta = es)))
+
+  cat("N =", nobs(fit), "\n")
+  print(kable(as.data.frame(at), digits = 3, caption = "Type III ANOVA"))
+  print(kable(as.data.frame(es), digits = 3, caption = "Partial eta squared"))
+  grp <- fit$model[, attr(terms(fit), "term.labels")[
+    attr(terms(fit), "term.labels") %in% c("mindset_condition", "class_condition")], drop = FALSE]
+  lv <- car::leveneTest(fit$model[[1]], interaction(grp), center = mean)
+  print(kable(as.data.frame(lv), digits = 3, caption = "Levene test (homogeneity)"))
+  sw <- shapiro.test(residuals(fit))
+  cat("Shapiro-Wilk on residuals: W =", round(sw$statistic, 3), ", p =", round(sw$p.value, 3), "\n")
+  emm <- emmeans(fit, post_hoc)
+  print(kable(as.data.frame(emm), digits = 2, caption = "Estimated marginal means (M, SE)"))
+  print(kable(as.data.frame(pairs(emm, adjust = "tukey")), digits = 3,
+              caption = "Tukey post hoc comparisons"))
+  print(kable(as.data.frame(eff_size(emm, sigma = sigma(fit), edf = df.residual(fit))),
+              digits = 2, caption = "Cohen's d for each pair (model SD as standardiser)"))
+  print(plot_means(fit, ylab))
+  invisible(list(fit = fit, anova = at, eta = es))
+}
+
+mc1 <- run_anova(mindset_dv ~ mindset_condition, dat, ylab = "Perceived professor mindset")
+```
+
+### Condition x class (JASP "ANCOVA Manipulation Check with Class")
+
+```{r mc-class, eval=has_class}
+mc2 <- run_anova(mindset_dv ~ mindset_condition * class_condition, dat,
+                 ylab = "Perceived professor mindset")
+```
+
+## ANCOVAs (hypothesis tests)
+
+### ANCOVA Analyses
+
+Each outcome is regressed on condition with gender, race/ethnicity, and personal
+mindset as covariates, exactly as in the JASP ANCOVAs. Rows with a missing
+covariate (including "prefer not to say" for gender) are dropped listwise.
+
+```{r ancova-all, results="asis"}
+outcomes <- c("Vulnerability" = "psyc_vulnerable",
+              "Belonging" = "belonging_avg",
+              "Evaluative concerns" = "eval_concerns_avg",
+              "Engagement" = "engagement_avg",
+              "Course interest" = "course_interest_avg",
+              "Course performance" = "course_performance_avg")
+
+ancova_fits <- list()
+for (nm in names(outcomes)) {
+  cat("\n\n## ", nm, "\n\n")
+  f <- as.formula(paste(outcomes[[nm]],
+        "~ mindset_condition + gender_rescaled + ethnicity_rescaled + personal_mindset_avg"))
+  ancova_fits[[nm]] <- run_anova(f, dat, ylab = nm)
+}
+```
+
+### Summary of condition effects (pre-registration Table 2)
+
+```{r ancova-summary}
+summ_row <- function(res, term) {
+  at <- as.data.frame(res$anova); es <- as.data.frame(res$eta)
+  tibble(F = at[term, "F value"], df1 = at[term, "Df"], df2 = at["Residuals", "Df"],
+         p = at[term, "Pr(>F)"], partial_eta2 = es[[2]][es$Parameter == term])   # column is Eta2 (one term) or Eta2_partial
+}
+summ_tbl <- function(fits, term = "mindset_condition")
+  imap_dfr(fits, ~ bind_cols(outcome = .y, summ_row(.x, term)))
+kable(summ_tbl(ancova_fits), digits = 3,
+      caption = "Main effect of mindset condition, with covariates")
+
+covariate_terms <- c("Race/ethnicity (URM)" = "ethnicity_rescaled",
+                     "Gender" = "gender_rescaled",
+                     "Personal fixed mindset" = "personal_mindset_avg")
+imap_dfr(covariate_terms, ~ bind_cols(covariate = .y, summ_tbl(ancova_fits, .x))) %>%
+  kable(digits = 3, caption = "Covariate effects from the same models")
+```
+
+### All condition effects in one figure
+
+Adjusted means (controlling for gender, race/ethnicity, and personal mindset) with 95% CIs.
+The scales differ across outcomes (1-6, 1-7 or 1-8), so each panel has its own y axis.
+
+```{r ancova-figure, fig.width=9, fig.height=6}
+all_emm <- imap_dfr(ancova_fits, ~ as.data.frame(emmeans(.x$fit, ~ mindset_condition)) %>%
+                      mutate(outcome = .y)) %>%
+  mutate(outcome = factor(outcome, names(outcomes)))
+ggplot(all_emm, aes(mindset_condition, emmean, colour = mindset_condition)) +
+  geom_pointrange(aes(ymin = lower.CL, ymax = upper.CL), size = .7, show.legend = FALSE) +
+  facet_wrap(~ outcome, scales = "free_y") +
+  labs(x = "Professor mindset condition", y = "Adjusted mean (95% CI)") +
+  theme_minimal()
+```
+
+### Without covariates (pre-registration Table S1)
+
+```{r ancova-nocov, results="asis"}
+nocov_fits <- list()
+for (nm in names(outcomes)) {
+  cat("\n\n### ", nm, " (no covariates)\n\n")
+  nocov_fits[[nm]] <- run_anova(as.formula(paste(outcomes[[nm]], "~ mindset_condition")),
+                                dat, ylab = nm)
+}
+```
+
+### Summary (no covariates)
+
+```{r ancova-nocov-summary}
+kable(summ_tbl(nocov_fits), digits = 3,
+      caption = "Main effect of mindset condition, no covariates")
+```
+
+## Mediation (JASP "Classical Process Model")
+
+### Mediation with Covariates
+
+Predictor: fixed (1) vs. growth (0) professor mindset (the control condition is
+excluded because JASP's `mindset_growth` is `NA` there). Mediator: psychological
+vulnerability. One model per outcome, with gender, race/ethnicity, and personal
+mindset as covariates. Bias-corrected bootstrap (5,000 resamples), 95% CI.
+
+```{r mediation}
+med_dat <- dat %>% filter(!is.na(fixed_vs_growth)) %>%
+  select(fixed_vs_growth, psyc_vulnerable, gender_rescaled, ethnicity_rescaled,
+         personal_mindset_avg, engagement_avg, course_interest_avg,
+         course_performance_avg) %>%
+  drop_na()
+cat("Mediation N (fixed + growth, complete cases):", nrow(med_dat), "\n")
+
+run_mediation <- function(y, data, covariates = TRUE) {
+  cv <- if (covariates) " + gender_rescaled + ethnicity_rescaled + personal_mindset_avg" else ""
+  model <- paste0("
+    psyc_vulnerable ~ a*fixed_vs_growth", cv, "
+    ", y, " ~ b*psyc_vulnerable + cp*fixed_vs_growth", cv, "
+    indirect := a*b
+    total    := cp + a*b
+  ")
+  sem(model, data = data, se = "bootstrap", bootstrap = n_boot)
+}
+med_table <- function(fits)
+  imap_dfr(fits, function(fit, nm) {
+    parameterEstimates(fit, boot.ci.type = boot_ci_type, standardized = TRUE) %>%
+      filter(label %in% c("a", "b", "cp", "indirect", "total")) %>%
+      transmute(outcome = nm, effect = label, est, se, z, p = pvalue,
+                ci_lo = ci.lower, ci_hi = ci.upper, std = std.all)
+  })
+
+med_outcomes <- c(Engagement = "engagement_avg", Interest = "course_interest_avg",
+                  Performance = "course_performance_avg")
+med_fits <- map(med_outcomes, run_mediation, data = med_dat)
+kable(med_table(med_fits), digits = 3,
+      caption = paste0("Mediation with covariates (", n_boot, " bootstrap, ", boot_ci_type, " CI)"))
+```
+
+Paths: `a` = condition -> vulnerability, `b` = vulnerability -> outcome, `cp` = direct
+effect, `indirect` = a*b. Condition is coded 1 = fixed, 0 = growth and vulnerability is
+oriented so higher = more vulnerable, so a fixed-mindset professor should raise
+vulnerability (a > 0), vulnerability should lower the outcome (b < 0), and the indirect
+effect should be negative. The paper reports these as positive magnitudes ("reduced").
+
+### Without covariates (pre-registration Table S3)
+
+```{r mediation-nocov}
+med_fits_nocov <- map(med_outcomes, run_mediation, data = med_dat, covariates = FALSE)
+kable(med_table(med_fits_nocov), digits = 3, caption = "Mediation, no covariates")
+```
+
+### R-squared
+
+```{r mediation-r2}
+imap_dfr(med_fits, ~ tibble(outcome = .y,
+                            r2_mediator = lavInspect(.x, "r2")["psyc_vulnerable"],
+                            r2_outcome  = lavInspect(.x, "r2")[2])) %>%
+  kable(digits = 3)
+```
+
+## Comparison with the original study
+
+Original values are copied from the Results text of Muenks et al. (2020), Study 1, as
+reproduced in `03_PreRegistration/PreRegistration_Analyses.docx`. Original means are
+covariate-adjusted marginal means, as are ours. Cohen's d is signed in the direction
+*first condition minus second condition*; where the paper reported a magnitude only,
+the sign was taken from the direction of the reported means.
+
+```{r orig-values}
+orig_means <- tribble(
+  ~outcome,              ~growth_M, ~growth_SE, ~fixed_M, ~fixed_SE, ~control_M, ~control_SE,
+  "Belonging",              4.72,      .13,       3.51,     .13,       4.27,       .13,
+  "Evaluative concerns",    3.25,      .15,       4.62,     .15,       3.69,       .15,
+  "Vulnerability",          3.27,      .13,       4.55,     .13,       3.71,       .12,
+  "Engagement",             5.80,      .15,       4.86,     .15,       5.08,       .15,
+  "Course interest",        4.00,      .14,       2.52,     .14,       3.28,       .13,
+  "Course performance",     5.68,      .16,       4.58,     .16,       5.46,       .15)
+
+orig_d <- tribble(
+  ~outcome,              ~`fixed - growth`, ~`fixed - control`, ~`growth - control`,
+  "Perceived mindset (manip. check)", 2.59,  1.43, -1.11,
+  "Belonging",                       -1.03,  -.64,   .38,
+  "Evaluative concerns",              1.01,   .70,  -.33,
+  "Vulnerability",                    1.09,   .73,  -.39,
+  "Engagement",                       -.69,  -.16,   .52,
+  "Course interest",                 -1.17,  -.61,   .58,
+  "Course performance",               -.76,  -.60,   .15)
+
+orig_mc <- tibble(condition = c("control", "growth", "fixed"),
+                  M = c(2.91, 1.99, 4.10), SD = c(.78, .88, .90))
+
+orig_med <- tribble(
+  ~outcome,     ~est, ~se, ~ci_lo, ~ci_hi,
+  "Engagement",  .58, .17,  .28,   .95,
+  "Interest",    .82, .14,  .56,  1.11,
+  "Performance", 1.05, .20, .69,  1.47)
+
+orig_alpha <- tribble(
+  ~scale, ~alpha_orig,
+  "Professor mindset (manip. check)", .90, "Personal mindset", .90, "Belonging", .88,
+  "Evaluative concerns", .85, "Vulnerability (belonging + eval. concerns)", .78,
+  "Engagement", .79, "Course interest", .95, "Course performance", .86)
+```
+
+### Reliability
+
+```{r cmp-alpha}
+rel %>% select(scale, alpha_replication = alpha) %>%
+  left_join(orig_alpha, by = "scale") %>%
+  mutate(difference = alpha_replication - alpha_orig) %>% kable(digits = 2)
+```
+
+### Manipulation check
+
+Original: F(2, 251) = 127.49, p < .001, d = 2.02.
+
+```{r cmp-mc}
+mc_now <- dat %>% group_by(condition = mindset_condition) %>%
+  summarise(M = mean(mindset_dv, na.rm = TRUE), SD = sd(mindset_dv, na.rm = TRUE),
+            n = sum(!is.na(mindset_dv)), .groups = "drop") %>%
+  mutate(condition = as.character(condition))
+left_join(orig_mc, mc_now, by = "condition", suffix = c("_orig", "_replication")) %>%
+  kable(digits = 2)
+mc_at <- as.data.frame(mc1$anova)
+cat("Replication: F(", mc_at["mindset_condition", "Df"], ",", mc_at["Residuals", "Df"], ") = ",
+    round(mc_at["mindset_condition", "F value"], 2), ", partial eta^2 = ",
+    round(mc1$eta[[2]][mc1$eta$Parameter == "mindset_condition"], 2), "\n", sep = "")
+```
+
+### Adjusted means (M, SE) by condition
+
+```{r cmp-means}
+rep_means <- imap_dfr(ancova_fits, function(res, nm)
+  as.data.frame(emmeans(res$fit, ~ mindset_condition)) %>%
+    transmute(outcome = nm, condition = as.character(mindset_condition), M = emmean, SE = SE))
+
+orig_long <- orig_means %>%
+  pivot_longer(-outcome, names_to = c("condition", ".value"), names_sep = "_")
+
+left_join(orig_long, rep_means, by = c("outcome", "condition"), suffix = c("_orig", "_replication")) %>%
+  mutate(diff_M = M_replication - M_orig) %>%
+  arrange(factor(outcome, levels = orig_means$outcome), factor(condition, c("control", "growth", "fixed"))) %>%
+  kable(digits = 2)
+```
+
+### Pairwise effect sizes (Cohen's d)
+
+```{r cmp-d}
+contr <- list("fixed - growth" = c(0, -1, 1), "fixed - control" = c(-1, 0, 1),
+              "growth - control" = c(-1, 1, 0))   # emmeans order: control, growth, fixed
+d_of <- function(fit) {
+  emm <- emmeans(fit, ~ mindset_condition)
+  as.data.frame(eff_size(emm, sigma = sigma(fit), edf = df.residual(fit), method = contr))
+}
+rep_d <- bind_rows(
+  d_of(mc1$fit) %>% mutate(outcome = "Perceived mindset (manip. check)"),
+  imap_dfr(ancova_fits, ~ d_of(.x$fit) %>% mutate(outcome = .y)))
+
+rep_d %>% select(outcome, contrast, d_replication = effect.size) %>%
+  left_join(orig_d %>% pivot_longer(-outcome, names_to = "contrast", values_to = "d_orig"),
+            by = c("outcome", "contrast")) %>%
+  mutate(difference = d_replication - d_orig) %>%
+  arrange(factor(outcome, levels = orig_d$outcome)) %>% kable(digits = 2)
+```
+
+### Mediation: indirect effects (fixed vs. growth)
+
+The paper reports reductions as positive numbers; our `indirect` is signed
+(negative = a fixed-mindset professor lowers the outcome via vulnerability), so the
+sign is flipped here to compare magnitudes.
+
+```{r cmp-med}
+med_table(med_fits) %>% filter(effect == "indirect") %>%
+  transmute(outcome, est_replication = -est, se_replication = se,
+            ci_lo_replication = -ci_hi, ci_hi_replication = -ci_lo) %>%
+  left_join(orig_med, by = "outcome") %>%
+  rename(est_orig = est, se_orig = se, ci_lo_orig = ci_lo, ci_hi_orig = ci_hi) %>%
+  kable(digits = 2)
+```
+
+Original mediation used PROCESS Model 4 with 5,000 bias-corrected bootstrap resamples;
+`n_boot` and `boot_ci_type` above are set to match.
+
+## Extra analyses: does class (Calculus vs Astronomy) matter?
+
+These are the additions listed at the end of the pre-registration notes. They need
+`class_condition`, so they are skipped until the data include it.
+
+1. First test whether class affects the manipulation check (the condition x class
+   ANOVA above).
+2. Re-run each ANCOVA with the condition x class interaction. Because this adds
+   tests, interaction p values are also Bonferroni-adjusted across the six outcomes.
+
+### ANCOVA Analyses
+
+```{r class-ancova, eval=has_class, results="asis"}
+class_fits <- list()
+for (nm in names(outcomes)) {
+  cat("\n\n## ", nm, " (condition x class)\n\n")
+  f <- as.formula(paste(outcomes[[nm]],
+    "~ mindset_condition * class_condition + gender_rescaled + ethnicity_rescaled + personal_mindset_avg"))
+  class_fits[[nm]] <- run_anova(f, dat, post_hoc = ~ mindset_condition | class_condition,
+                                ylab = nm)
+}
+```
+
+### ANCOVA Summary
+
+```{r class-ancova-summary, eval=has_class}
+int <- summ_tbl(class_fits, "mindset_condition:class_condition") %>%
+  mutate(p_bonferroni = p.adjust(p, "bonferroni"))
+kable(int, digits = 3, caption = "Condition x class interaction")
+```
+
+### Mediation with Class
+
+3. In the mediation, class could change the a path (a fixed-mindset professor in a
+   calculus class may be more threatening). This model adds a condition x class term
+   to the a path and reports the indirect effect separately for each class.
+
+```{r class-mediation, eval=has_class}
+cm_dat <- dat %>% filter(!is.na(fixed_vs_growth), !is.na(class_condition)) %>%
+  mutate(calculus = as.numeric(class_condition == "calculus"),
+         fixed_x_calc = fixed_vs_growth * calculus) %>%
+  select(fixed_vs_growth, calculus, fixed_x_calc, psyc_vulnerable, gender_rescaled,
+         ethnicity_rescaled, personal_mindset_avg, all_of(unname(med_outcomes))) %>% drop_na()
+
+run_class_med <- function(y, data) {
+  sem(paste0("
+    psyc_vulnerable ~ a1*fixed_vs_growth + a2*calculus + a3*fixed_x_calc +
+                      gender_rescaled + ethnicity_rescaled + personal_mindset_avg
+    ", y, " ~ b*psyc_vulnerable + cp*fixed_vs_growth + calculus +
+                      gender_rescaled + ethnicity_rescaled + personal_mindset_avg
+    indirect_astronomy := a1*b
+    indirect_calculus  := (a1 + a3)*b
+    index_mod_med      := a3*b
+  "), data = data, se = "bootstrap", bootstrap = n_boot)
+}
+class_med <- map(med_outcomes, run_class_med, data = cm_dat)
+imap_dfr(class_med, ~ parameterEstimates(.x, boot.ci.type = boot_ci_type) %>%
+           filter(label %in% c("a1", "a3", "b", "indirect_astronomy", "indirect_calculus",
+                               "index_mod_med")) %>%
+           transmute(outcome = .y, effect = label, est, se, p = pvalue,
+                     ci_lo = ci.lower, ci_hi = ci.upper)) %>%
+  kable(digits = 3, caption = "Class-moderated mediation (a path moderated by class)")
+```
+
+## Session info
+
+```{r session}
+sessionInfo()
+```
